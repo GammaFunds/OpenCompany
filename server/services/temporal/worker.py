@@ -52,6 +52,7 @@ def _framework_workflows() -> list:
     from services.temporal.trigger_listener_workflow import TriggerListenerWorkflow
     from services.temporal.polling_trigger_workflow import PollingTriggerWorkflow
     from services.temporal.workflow_control_workflow import WorkflowControlWorkflow
+    from services.temporal.night_shift_workflow import NightShiftWorkflow
 
     return [
         MachinaWorkflow,
@@ -60,6 +61,7 @@ def _framework_workflows() -> list:
         TriggerListenerWorkflow,
         PollingTriggerWorkflow,
         WorkflowControlWorkflow,
+        NightShiftWorkflow,
     ]
 
 
@@ -220,6 +222,9 @@ class TemporalWorkerManager:
             collect_polling_activities,
         )
         from services.temporal.agent_activities import collect_agent_activities
+        from services.temporal.night_shift_activities import (
+            collect_night_shift_activities,
+        )
         from services.temporal.activities import (
             broadcast_trigger_status_activity,
             evaluate_trigger_filter_activity,
@@ -231,6 +236,7 @@ class TemporalWorkerManager:
         per_type = collect_plugin_activities()  # no queue filter; all plugins
         agent_activities = collect_agent_activities()
         polling_activities = collect_polling_activities()
+        night_shift_activities = collect_night_shift_activities()
         # Plugin-owned workflow classes (e.g. cron's
         # CronTriggerWorkflow) self-register a SimplePlugin via
         # services.temporal.plugin_registry.register_temporal_plugin
@@ -277,6 +283,7 @@ class TemporalWorkerManager:
                 *per_type,
                 *agent_activities,
                 *polling_activities,
+                *night_shift_activities,
             ],
             # Allow concurrent activity execution for parallel branches
             max_concurrent_activities=self.pool_size,
@@ -304,6 +311,7 @@ class TemporalWorkerManager:
             legacy=1,
             per_type=len(per_type),
             agent=len(agent_activities),
+            night_shift=len(night_shift_activities),
             task_queue=self.task_queue,
         )
         return worker
@@ -734,6 +742,9 @@ async def run_standalone_worker(
         AgentWorkflow,
         DelegatedTaskWorkflow,
     )
+    from services.temporal.night_shift_activities import (
+        collect_night_shift_activities,
+    )
     from services.temporal.plugin_activities import (
         collect_plugin_activities,
     )
@@ -742,6 +753,7 @@ async def run_standalone_worker(
         *collect_agent_activities(),
     ]
     registered_plugin_activities = collect_plugin_activities()
+    registered_night_shift_activities = collect_night_shift_activities()
 
     try:
         worker = Worker(
@@ -757,6 +769,7 @@ async def run_standalone_worker(
                 store_node_output_activity,
                 *registered_plugin_activities,
                 *registered_agent_activities,
+                *registered_night_shift_activities,
             ],
             max_concurrent_activities=pool_size,
             max_concurrent_workflow_tasks=10,
@@ -813,6 +826,9 @@ async def create_worker(
         AgentWorkflow,
         DelegatedTaskWorkflow,
     )
+    from services.temporal.night_shift_activities import (
+        collect_night_shift_activities,
+    )
     from services.temporal.plugin_activities import (
         collect_plugin_activities,
     )
@@ -821,6 +837,7 @@ async def create_worker(
         *collect_agent_activities(),
     ]
     registered_plugin_activities = collect_plugin_activities()
+    registered_night_shift_activities = collect_night_shift_activities()
 
     return Worker(
         client,
@@ -835,6 +852,7 @@ async def create_worker(
             store_node_output_activity,
             *registered_plugin_activities,
             *registered_agent_activities,
+            *registered_night_shift_activities,
         ],
         max_concurrent_activities=100,
         max_concurrent_workflow_tasks=10,
