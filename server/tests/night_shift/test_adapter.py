@@ -62,7 +62,8 @@ async def _run_ok(**kwargs) -> SimpleNamespace:
 
 
 @pytest.fixture
-async def night_database():
+async def night_database(monkeypatch):
+    monkeypatch.setenv("RESERVATION_TTL_SECONDS", "60")
     module_name = f"tests._real_night_shift_adapter_db_{uuid.uuid4().hex}"
     spec = importlib.util.spec_from_file_location(
         module_name,
@@ -83,6 +84,7 @@ async def night_database():
         )
     )
     await database.startup()
+    await NightShiftStore(database).migrate_reservation_schema()
     try:
         yield database
     finally:
@@ -115,6 +117,37 @@ async def test_admit_validates_grant_and_revision(night_database):
     assert row["adapter_state"] == "RECEIVED"
     assert row["grant_id"] == grant_id_from_bytes(_grant_bytes())
     assert row["execution_id"] == _grant_dict()["execution_id"]
+
+
+async def test_admit_rejects_pilot_task_before_and_after_reservation(night_database):
+    from services.night_shift.reservation_migration import (
+        PILOT_ID, PILOT_REVISION, PILOT_TASK_ID, PILOT_WORK_UNIT_REF,
+    )
+    pilot_grant = _grant_dict("pilot-exec")
+    pilot_grant.update({
+        "task_id": PILOT_TASK_ID,
+        "external_work_unit_ref": PILOT_WORK_UNIT_REF,
+        "external_work_unit_revision": PILOT_REVISION,
+    })
+    adapter = NightShiftAdapter(NightShiftStore(night_database))
+    with pytest.raises(NightShiftContractError, match="PILOT_RESERVATION_REQUIRED"):
+        await adapter.admit(
+            grant_bytes=canonical_json_bytes(pilot_grant),
+            external_work_unit_ref=PILOT_WORK_UNIT_REF,
+            external_work_unit_revision=PILOT_REVISION,
+        )
+    await adapter.reserve(
+        request_key="pilot-intent", task_id=PILOT_TASK_ID,
+        external_work_unit_ref=PILOT_WORK_UNIT_REF,
+        external_work_unit_revision=PILOT_REVISION, pilot_id=PILOT_ID,
+        ttl_seconds=60,
+    )
+    with pytest.raises(NightShiftContractError, match="PILOT_RESERVATION_REQUIRED"):
+        await adapter.admit(
+            grant_bytes=canonical_json_bytes(pilot_grant),
+            external_work_unit_ref=PILOT_WORK_UNIT_REF,
+            external_work_unit_revision=PILOT_REVISION,
+        )
 
 
 async def test_admit_replayed_grant_fails_closed(night_database):

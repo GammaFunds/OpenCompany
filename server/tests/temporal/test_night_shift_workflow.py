@@ -35,7 +35,8 @@ def _grant_bytes() -> bytes:
 
 
 @pytest.fixture
-async def night_database():
+async def night_database(monkeypatch):
+    monkeypatch.setenv("RESERVATION_TTL_SECONDS", "60")
     module_name = f"tests._real_night_shift_wf_db_{uuid.uuid4().hex}"
     spec = importlib.util.spec_from_file_location(
         module_name,
@@ -56,6 +57,7 @@ async def night_database():
         )
     )
     await database.startup()
+    await NightShiftStore(database).migrate_reservation_schema()
     try:
         yield database
     finally:
@@ -346,6 +348,46 @@ class TestExecutePayloadHasNoCallableOBOPort:
 
 
 class TestExecuteActivityFailClosedWithoutOBOPort:
+    async def test_prepare_rejects_pilot_before_and_after_reservation(
+        self, night_database, monkeypatch
+    ):
+        from temporalio.exceptions import ApplicationError
+        from temporalio.testing import ActivityEnvironment
+        from services.night_shift.reservation_migration import (
+            PILOT_ID, PILOT_REVISION, PILOT_TASK_ID, PILOT_WORK_UNIT_REF,
+        )
+        from services.temporal.night_shift_activities import night_shift_prepare
+
+        store = NightShiftStore(night_database)
+
+        async def fake_store():
+            return store
+
+        monkeypatch.setattr("services.temporal.night_shift_activities._store", fake_store)
+        grant = _grant_dict()
+        grant.update({
+            "task_id": PILOT_TASK_ID,
+            "external_work_unit_ref": PILOT_WORK_UNIT_REF,
+            "external_work_unit_revision": PILOT_REVISION,
+        })
+        payload = {
+            "grant_bytes": canonical_json_bytes(grant).decode(),
+            "external_work_unit_ref": PILOT_WORK_UNIT_REF,
+            "external_work_unit_revision": PILOT_REVISION,
+        }
+        env = ActivityEnvironment()
+        with pytest.raises(ApplicationError, match="PILOT_RESERVATION_REQUIRED"):
+            await env.run(night_shift_prepare, payload)
+        reserved = await store.reserve_execution(
+            request_key="prepare-bypass-intent", task_id=PILOT_TASK_ID,
+            external_work_unit_ref=PILOT_WORK_UNIT_REF,
+            external_work_unit_revision=PILOT_REVISION, executor_class="OPENCOMPANY",
+            worker_class="OPENCODE", pilot_id=PILOT_ID, ttl_seconds=60,
+        )
+        with pytest.raises(ApplicationError, match="PILOT_RESERVATION_REQUIRED"):
+            await env.run(night_shift_prepare, payload)
+        assert await store.get_execution(reserved["execution_id"]) is None
+
     async def test_execute_activity_fails_closed_with_unbound_port(
         self, night_database, monkeypatch
     ):

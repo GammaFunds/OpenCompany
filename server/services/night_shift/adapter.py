@@ -93,6 +93,9 @@ class NightShiftAdapter:
     ) -> dict[str, Any]:
         """Validate the grant and create a RECEIVED execution row."""
         grant = validate_grant_bytes(grant_bytes)
+        from services.night_shift.reservation_migration import PILOT_TASK_ID
+        if grant["task_id"] == PILOT_TASK_ID:
+            raise NightShiftContractError("PILOT_RESERVATION_REQUIRED")
         grant_id = grant_id_from_bytes(grant_bytes)
         if grant["external_work_unit_ref"] != external_work_unit_ref:
             raise NightShiftContractError("EXTERNAL_WORK_UNIT_REF_MISMATCH")
@@ -114,6 +117,34 @@ class NightShiftAdapter:
                 raise NightShiftContractError("EXECUTION_ID_REUSE") from exc
             raise NightShiftContractError("MAX_ACTIVE_NIGHT_TASKS") from exc
         return row
+
+    async def reserve(
+        self,
+        *,
+        request_key: str,
+        task_id: str,
+        external_work_unit_ref: str,
+        external_work_unit_revision: str,
+        ttl_seconds: int,
+        pilot_id: Optional[str] = None,
+        executor_class: str = "OPENCOMPANY",
+        worker_class: str = "OPENCODE",
+    ) -> dict[str, Any]:
+        """Register one execution identity and stop in RECEIVED state."""
+        return await self.store.reserve_execution(
+            request_key=request_key,
+            task_id=task_id,
+            external_work_unit_ref=external_work_unit_ref,
+            external_work_unit_revision=external_work_unit_revision,
+            executor_class=executor_class,
+            worker_class=worker_class,
+            ttl_seconds=ttl_seconds,
+            pilot_id=pilot_id,
+        )
+
+    async def bind_grant(self, execution_id: str, grant_bytes: bytes) -> dict[str, Any]:
+        """Bind canonical grant bytes; this does not prove OBO issuance provenance."""
+        return await self.store.bind_reservation(execution_id, grant_bytes)
 
     async def execute(
         self,
